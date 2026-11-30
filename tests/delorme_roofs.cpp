@@ -2,7 +2,7 @@
 #include "src/templates/delorme/delorme.h"
 
 /// Delorme's roofs: every board's foot on its wall plate, every lierne keyed on both faces of every arch it crosses, the
-/// liernes in a checkerboard, the boards of a pointed arch cut plumb at its apex, every solid an exact BRep.
+/// liernes in a checkerboard, the boards of a pointed arch ending on the plumb plane at its apex, every solid an exact BRep.
 int main() {
 
     // a small semicircular roof: three arches, so the checkerboard has a bay of each kind
@@ -33,17 +33,25 @@ int main() {
     check(crossing->targets.size() >= 1 + static_cast<size_t>(guide.plies), fmt::format("connector_lierne_0: {} boards, fewer than the plies", crossing->targets.size() - 1));
     check(crossing->drill_lines.size() == 2, fmt::format("connector_lierne_0: {} pins, not 2", crossing->drill_lines.size()));
 
-    // a pointed arch: two apex cuts per arch, each on every ply's apex board
+    // a pointed arch: the apex boards of both halves end on the plumb plane through the apex, sawn so, none crossing it
     wood_delorme::DelormeGuide pointed_guide = wood_delorme::DelormeGuide::pointed();
     pointed_guide.arches = 2;
     const wood_delorme::Delorme pointed(pointed_guide, "pointed");
-    const std::shared_ptr<Element> cut = pointed.get_element_by_name<Element>("apex_cut_0_0_0");
-    check(cut != nullptr, "pointed: no apex_cut_0_0_0");
-    size_t cut_boards = 0;
-    for (const std::shared_ptr<Element>& element : pointed.elements())
-        if (element->name.rfind("board_0_0_", 0) == 0 && pointed.has_interaction(cut, element))
-            cut_boards++;
-    check(cut_boards == static_cast<size_t>(pointed_guide.plies), fmt::format("pointed: the apex cut on {} boards, not one per ply", cut_boards));
+    const double plumb = pointed_guide.lines.front().point(pointed_guide.lines.front().pieces()[1])[0] + pointed_guide.origin[0];
+    size_t on_plumb = 0;
+    for (const std::shared_ptr<Element>& element : pointed.elements()) {
+        if (element->name.rfind("board_0_0_", 0) != 0)
+            continue;
+        double low = std::numeric_limits<double>::infinity();
+        double high = -low;
+        for (const BRepVertex& vertex : element->model_geometry_brep().m_vertices) {
+            low = std::min(low, vertex.point[0] - plumb);
+            high = std::max(high, vertex.point[0] - plumb);
+        }
+        check(low > -1e-6 || high < 1e-6, fmt::format("pointed: {} crosses the plumb plane by {:.3f} and {:.3f} mm", element->name, low, high));
+        on_plumb += std::abs(low) < 1e-6 || std::abs(high) < 1e-6;
+    }
+    check(on_plumb == 2 * static_cast<size_t>(pointed_guide.plies), fmt::format("pointed: {} boards end on the plumb plane, not two per ply", on_plumb));
 
     // every member of the small roof an exact BRep: no boolean of a mortise, slot or pin hole fails
     for (const std::shared_ptr<Element>& element : roof.elements())

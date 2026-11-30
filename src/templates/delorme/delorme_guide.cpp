@@ -84,7 +84,7 @@ std::vector<double> ArchLine::pieces() const {
     return stations;
 }
 
-NurbsCurve ArchLine::curve(double s0, double s1, const std::array<double, 2>& run, double offset) const {
+NurbsCurve ArchLine::curve(double s0, double s1, const std::array<double, 2>& run, double offset, std::optional<double> plumb) const {
 
     // the part of every arc between s0 and s1, the first run back and the last run on by run
     std::vector<std::array<double, 2>> angles;
@@ -101,6 +101,18 @@ NurbsCurve ArchLine::curve(double s0, double s1, const std::array<double, 2>& ru
     }
     angles.front()[0] -= run[0] / pieces.front()->radius;
     angles.back()[1] += run[1] / pieces.back()->radius;
+
+    // an end that runs on stops on the plumb plane instead, where its own arc at this offset meets it
+    if (plumb) {
+        for (size_t end = 0; end < 2; end++) {
+            if (run[end] <= 0.0)
+                continue;
+            const ArchArc& arc = end == 0 ? *pieces.front() : *pieces.back();
+            double& angle = end == 0 ? angles.front()[0] : angles.back()[1];
+            const double meets = std::acos(std::clamp((*plumb - arc.centre_u) / (arc.radius + offset), -1.0, 1.0));
+            angle = std::abs(meets - angle) <= std::abs(-meets - angle) ? meets : -meets;
+        }
+    }
 
     // each part a rational quadratic at the offset radius: its ends, and the corner where their tangents meet weighted by the
     // half angle's cosine
