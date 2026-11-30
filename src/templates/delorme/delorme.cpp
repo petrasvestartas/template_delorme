@@ -135,7 +135,7 @@ void Delorme::add_plates() {
         return member;
     };
 
-    // every foot's board on the plate under it: their face contact, and two pins through it
+    // every foot's board on the plate under it: their face contact, and a pin up through the plate into it
     size_t pins_made = 0;
     const auto pin_foot = [&](const std::string& board_name, const std::shared_ptr<EdgeStraightElement>& under) {
         const std::shared_ptr<Element> board = get_element_by_name<Element>(board_name);
@@ -143,16 +143,16 @@ void Delorme::add_plates() {
         if (!contact)
             throw std::runtime_error(fmt::format("Delorme: {} does not stand on {}", board_name, under->name));
         add_interaction(board, under, contact);
+        // one pin in the middle of the foot, driven up from under the plate through it and into the board's end, as far from
+        // the board's curved edges as it can be, so its hole meets flat faces only and the board's arcs stay exact
         const std::shared_ptr<JointBeamElement> pins =
-            JointBeamElement::headed_pins(
-            *board, *under, *contact, PinLayout::horizontal, 2, 0.45 * guide.board_thickness, 0.0, guide.pin_radius, 160.0
-        );
+            JointBeamElement::headed_pins(*under, *board, *contact, PinLayout::horizontal, 1, 0.45 * guide.board_thickness, 0.0, guide.pin_radius, guide.plate_section[1] + 100.0);
         if (!pins)
             throw std::runtime_error(fmt::format("Delorme: no pins fit between {} and {}", board_name, under->name));
         pins->name = fmt::format("connector_foot_{}", pins_made++);
         add(pins, connectors);
-        add_interaction(pins, board, pins->interaction(0));
-        add_interaction(pins, under, pins->interaction(1));
+        add_interaction(pins, under, pins->interaction(0));
+        add_interaction(pins, board, pins->interaction(1));
     };
 
     const size_t arches = static_cast<size_t>(guide.arches);
