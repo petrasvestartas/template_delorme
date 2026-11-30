@@ -1,433 +1,389 @@
-#include "pch.h"
 #include "src/templates/delorme/delorme.h"
 
 namespace wood_delorme {
 
-namespace {
+// ═══════════════════════════════════════════════════════════════════════════
+// Constructor
+// ═══════════════════════════════════════════════════════════════════════════
+Delorme::Delorme(const DelormeGuide& guide, const std::string& name)
+    : WoodSession(name),
+      guide(guide) {
 
-Mesh oriented_box_mesh(
-    const Point& c,
-    const Vector& ex,
-    const Vector& ey,
-    const Vector& ez,
-    double hx,
-    double hy,
-    double hz
-) {
-    const Point b = c - ez * hz;
-    const Polyline loop({
-        b - ex * hx - ey * hy,
-        b + ex * hx - ey * hy,
-        b + ex * hx + ey * hy,
-        b - ex * hx + ey * hy,
-        b - ex * hx - ey * hy,
-    });
-    return Mesh::loft({loop}, {loop.translated(ez * (2.0 * hz))}, true);
+    // arches: every arch's plies of boards, their joints staggered, the apex of a pointed arch cut plumb
+    add_arches();
+
+    // wall plates: straight along each springing, or a ring of straight plates under a dome, every foot pinned on one
+    add_plates();
+
+    // liernes: straight, row by row along the arches, each over lierne_bays bays, the next row over the bays between
+    const std::vector<Lierne> liernes = add_liernes();
+
+    // crossings: every lierne keyed on both faces of every arch it crosses, two pins through the plies beside it
+    add_crossings(liernes);
 }
 
-std::vector<Point> clip_polygon_z_min(const std::vector<Point>& poly, double z_min) {
+// ═══════════════════════════════════════════════════════════════════════════
+// Arches
+// ═══════════════════════════════════════════════════════════════════════════
+void Delorme::add_arches() {
 
-    if (poly.size() < 3)
-        return poly;
-    std::vector<Point> out;
-    const size_t n = poly.size();
-    for (size_t i = 0; i < n; i++) {
-        const Point& a = poly[i];
-        const Point& b = poly[(i + 1) % n];
-        const bool in_a = a[2] >= z_min - 1e-6;
-        const bool in_b = b[2] >= z_min - 1e-6;
-        if (in_a && in_b) {
-            out.push_back(b);
-        } else if (in_a && !in_b) {
-            const double t = (z_min - a[2]) / (b[2] - a[2]);
-            out.push_back(a + (b - a) * t);
-        } else if (!in_a && in_b) {
-            const double t = (z_min - a[2]) / (b[2] - a[2]);
-            out.push_back(a + (b - a) * t);
-            out.push_back(b);
-        }
-    }
-    return out;
-}
+    const double depth = guide.board_depth;
+    const double half = 0.5 * guide.board_thickness;
 
-} // namespace
+    for (size_t l = 0; l < guide.lines.size(); l++) {
+        const ArchLine& line = guide.lines[l];
+        const std::vector<std::vector<std::array<double, 2>>> ranges = board_ranges(line);
+        const std::vector<double> pieces = line.pieces();
+        const double apex = pieces.size() > 2 ? pieces[1] : -1.0;
+        const std::shared_ptr<TreeNode> line_group = group_named(fmt::format("line_{}", l));
 
-DelormeSystem::DelormeSystem(const DelormeGuide& g, const std::string& session_name)
-    : WoodSession(session_name), guide(g) {
+        for (size_t j = 0; j < static_cast<size_t>(guide.arches); j++) {
+            const std::shared_ptr<TreeNode> arch_group = group_named(fmt::format("arch_{}_{}", l, j), line_group);
+            std::array<std::vector<std::shared_ptr<Element>>, 2> apex_boards;
 
-    const std::shared_ptr<TreeNode> axes_group = group_named("axes");
-    for (const DelormeRibCurve& rib : guide.ribs())
-        add_polyline(Polyline(rib.pts), axes_group);
-    for (const DelormeLierneSpec& ls : guide.liernes())
-        add_line(Line::from_points(ls.start, ls.end), axes_group);
+            for (size_t p = 0; p < ranges.size(); p++) {
+                const double offset = (static_cast<double>(p) - 0.5 * (guide.plies - 1)) * (guide.board_thickness + guide.ply_gap);
+                const Xform move = place(j, offset);
 
-    build_curbs();
-    build_planks();
-    build_liernes_and_clavettes();
-    build_chevilles();
-    build_assembly_hierarchy();
-}
+                for (size_t b = 0; b < ranges[p].size(); b++) {
+                    const double s0 = ranges[p][b][0];
+                    const double s1 = ranges[p][b][1];
+                    const std::array<bool, 2> at_apex = {std::abs(s0 - apex) < 1e-6, std::abs(s1 - apex) < 1e-6};
+                    const std::array<double, 2> run = {at_apex[0] ? depth : 0.0, at_apex[1] ? depth : 0.0};
+                    const std::string name = fmt::format("board_{}_{}_{}_{}", l, j, p, b);
 
-void DelormeSystem::build_curbs() {
+                    // the board: sawn to the arch's curve, a plate between its outer and inner arcs on both faces, or a
+                    // straight chord, its ends square to the arch
+                    std::shared_ptr<Element> board;
+                    if (guide.curved) {
+                        const Xform front = move * Xform::translation(0.0, -half, 0.0);
+                        const Xform back = move * Xform::translation(0.0, half, 0.0);
+                        board = std::make_shared<FaceCurvedElement>(
+                            line.curve(s0, s1, run, 0.5 * depth).transformed(front),
+                            line.curve(s0, s1, run, 0.5 * depth).transformed(back),
+                            line.curve(s0, s1, run, -0.5 * depth).transformed(front),
+                            line.curve(s0, s1, run, -0.5 * depth).transformed(back),
+                            name
+                        );
+                    } else {
+                        const Point start = line.point(s0);
+                        const Point end = line.point(s1);
+                        const Vector chord = (end - start).normalized();
+                        const Point first = start - chord * run[0];
+                        const Point last = end + chord * run[1];
+                        const Vector out_first = line.radial(s0) * (0.5 * depth);
+                        const Vector out_last = line.radial(s1) * (0.5 * depth);
+                        const Polyline outline = Polyline({first - out_first, last - out_last, last + out_last, first + out_first}).closed();
+                        board = std::make_shared<FacePlanarElement>(
+                            outline.transformed(Xform::translation(0.0, -half, 0.0)).transformed(move),
+                            outline.transformed(Xform::translation(0.0, half, 0.0)).transformed(move),
+                            name
+                        );
+                    }
+                    add(board, arch_group);
 
-    const DelormeParams& p = guide.params;
-    if (p.kind != DelormeKind::HemisphericalDome && p.kind != DelormeKind::CrossedGroin)
-        return;
-
-    const std::shared_ptr<TreeNode> curb_group = group_named("curbs");
-    const bool is_dome = p.kind == DelormeKind::HemisphericalDome;
-    const int n_seg = is_dome ? std::max(6, p.n_ribs) : 8;
-    const double r_out = (is_dome ? p.oculus_radius : 260.0) - 0.54 * p.rib_depth - 6.0;
-    const double r_in = std::max(45.0, r_out - 90.0);
-
-    Point crown_ref;
-    Vector ct, cr;
-    guide.ribs().back().evaluate(guide.ribs().back().total_length(), crown_ref, ct, cr);
-    const double z_curb_bot = crown_ref[2] - 0.42 * p.rib_depth;
-    const double curb_h = 0.84 * p.rib_depth;
-
-    for (int i = 0; i < n_seg; i++) {
-        const double a0 = Tolerance::TWO_PI * static_cast<double>(i) / n_seg + 0.004;
-        const double a1 = Tolerance::TWO_PI * static_cast<double>(i + 1) / n_seg - 0.004;
-        const Polyline bot({
-            Point(r_in * std::cos(a0), r_in * std::sin(a0), z_curb_bot),
-            Point(r_out * std::cos(a0), r_out * std::sin(a0), z_curb_bot),
-            Point(r_out * std::cos(a1), r_out * std::sin(a1), z_curb_bot),
-            Point(r_in * std::cos(a1), r_in * std::sin(a1), z_curb_bot),
-            Point(r_in * std::cos(a0), r_in * std::sin(a0), z_curb_bot),
-        });
-        const std::shared_ptr<FacePlanarElement> seg = std::make_shared<FacePlanarElement>(
-            bot, bot.translated(Vector(0.0, 0.0, curb_h)), fmt::format("oculus_curb_{}", i)
-        );
-        add(seg, curb_group);
-        _curbs.push_back(seg);
-    }
-}
-
-void DelormeSystem::build_planks() {
-
-    const DelormeParams& p = guide.params;
-    const std::shared_ptr<TreeNode> rib_group = group_named("ribs");
-    const double half_d = 0.5 * p.rib_depth;
-    const double half_t = 0.5 * p.plank_thickness;
-    const double half_stub = 0.5 * p.stub_tenon_ratio * p.rib_depth;
-    const int facets = std::max(2, p.facets_per_plank);
-
-    _planks.reserve(guide.planks().size());
-
-    for (size_t idx = 0; idx < guide.planks().size(); idx++) {
-        const DelormePlankSpec& sp = guide.planks()[idx];
-        const DelormeRibCurve& rib = guide.ribs()[sp.rib_index];
-
-        const double s_start = sp.trim_start_horizontal ? sp.s0 : (sp.s0 + 0.5 * p.seam_gap);
-        const double s_end = sp.trim_end_horizontal ? sp.s1 : (sp.s1 - 0.5 * p.seam_gap);
-
-        Point p0, p1;
-        Vector t0, r0, t1, r1;
-        rib.evaluate(s_start, p0, t0, r0);
-        rib.evaluate(s_end, p1, t1, r1);
-
-        std::vector<Point> contour;
-        for (int f = 0; f <= facets; f++) {
-            const double sf = s_start + (s_end - s_start) * static_cast<double>(f) / facets;
-            Point pf;
-            Vector tf, rf;
-            rib.evaluate(sf, pf, tf, rf);
-            Point ext_pt = pf + rf * half_d;
-            if (f == 0 && sp.trim_start_horizontal && ext_pt[2] > 0.0 && std::abs(t0[2]) > 0.15)
-                ext_pt = ext_pt - t0 * (ext_pt[2] / t0[2]);
-            if (f == facets && sp.trim_end_horizontal && ext_pt[2] > 0.0 && std::abs(t1[2]) > 0.15)
-                ext_pt = ext_pt - t1 * (ext_pt[2] / t1[2]);
-            contour.push_back(ext_pt);
-        }
-
-        if (sp.has_end_tenon) {
-            contour.push_back(p1 + r1 * half_stub);
-            contour.push_back(p1 + r1 * half_stub + t1 * p.stub_tenon_length);
-            contour.push_back(p1 - r1 * half_stub + t1 * p.stub_tenon_length);
-            contour.push_back(p1 - r1 * half_stub);
-        }
-
-        for (int f = facets; f >= 0; f--) {
-            const double sf = s_start + (s_end - s_start) * static_cast<double>(f) / facets;
-            Point pf;
-            Vector tf, rf;
-            rib.evaluate(sf, pf, tf, rf);
-            Point int_pt = pf - rf * half_d;
-            if (f == 0 && sp.trim_start_horizontal && int_pt[2] > 0.0 && std::abs(t0[2]) > 0.15)
-                int_pt = int_pt - t0 * (int_pt[2] / t0[2]);
-            if (f == facets && sp.trim_end_horizontal && int_pt[2] > 0.0 && std::abs(t1[2]) > 0.15)
-                int_pt = int_pt - t1 * (int_pt[2] / t1[2]);
-            contour.push_back(int_pt);
-        }
-
-        if (sp.has_start_notch) {
-            const double notch_h = half_stub + 1.0;
-            const double notch_d = p.stub_tenon_length + 1.0;
-            contour.push_back(p0 - r0 * notch_h);
-            contour.push_back(p0 - r0 * notch_h + t0 * notch_d);
-            contour.push_back(p0 + r0 * notch_h + t0 * notch_d);
-            contour.push_back(p0 + r0 * notch_h);
-        }
-
-        if (sp.trim_start_horizontal || sp.trim_end_horizontal)
-            contour = clip_polygon_z_min(contour, 0.0);
-
-        std::vector<Point> clean_ring;
-        for (const Point& pt : contour) {
-            if (clean_ring.empty() || Point::distance(clean_ring.back(), pt) > 0.25)
-                clean_ring.push_back(pt);
-        }
-        if (clean_ring.size() >= 3 && Point::distance(clean_ring.front(), clean_ring.back()) < 0.25)
-            clean_ring.pop_back();
-        clean_ring.push_back(clean_ring.front());
-
-        const Vector shift_lo = rib.normal * (sp.lateral_offset - half_t);
-        const Vector shift_hi = rib.normal * (sp.lateral_offset + half_t);
-        const Polyline poly_lo = Polyline(clean_ring).translated(shift_lo);
-        const Polyline poly_hi = Polyline(clean_ring).translated(shift_hi);
-
-        const std::shared_ptr<FacePlanarElement> plank = std::make_shared<FacePlanarElement>(
-            poly_lo,
-            poly_hi,
-            fmt::format("plank_r{}_p{}_{}", sp.rib_index, sp.ply_index, sp.plank_index)
-        );
-        add(plank, rib_group);
-        _planks.push_back(plank);
-    }
-}
-
-void DelormeSystem::build_liernes_and_clavettes() {
-
-    const DelormeParams& p = guide.params;
-    const std::shared_ptr<TreeNode> lierne_group = group_named("liernes");
-    const std::shared_ptr<TreeNode> clavette_group = group_named("clavettes");
-
-    size_t mortise_count = 0;
-    size_t clavette_count = 0;
-
-    for (size_t li = 0; li < guide.liernes().size(); li++) {
-        const DelormeLierneSpec& ls = guide.liernes()[li];
-        const double len = Point::distance(ls.start, ls.end);
-        const Point mid = ls.start + (ls.end - ls.start) * 0.5;
-        const double hw = 0.5 * p.lierne_width;
-        const double hh = 0.5 * p.lierne_height;
-        const double hl = 0.5 * len;
-
-        const Point base = mid - ls.up_dir * hh;
-        const Polyline bot({
-            base - ls.axis_dir * hl - ls.width_dir * hw,
-            base + ls.axis_dir * hl - ls.width_dir * hw,
-            base + ls.axis_dir * hl + ls.width_dir * hw,
-            base - ls.axis_dir * hl + ls.width_dir * hw,
-            base - ls.axis_dir * hl - ls.width_dir * hw,
-        });
-        const std::shared_ptr<FacePlanarElement> lierne = std::make_shared<FacePlanarElement>(
-            bot, bot.translated(ls.up_dir * p.lierne_height), ls.name
-        );
-        add(lierne, lierne_group);
-        _liernes.push_back(lierne);
-
-        for (const DelormeLiernePiercing& pier : ls.piercings) {
-            const Point p_rib = ls.start + ls.axis_dir * pier.t_center;
-            const Mesh mortise_cutter = oriented_box_mesh(
-                p_rib,
-                ls.axis_dir,
-                ls.width_dir,
-                ls.up_dir,
-                pier.half_span_along_lierne + 25.0,
-                hw + p.mortise_clearance,
-                hh + p.mortise_clearance
-            );
-
-            for (size_t pk = 0; pk < guide.planks().size(); pk++) {
-                const DelormePlankSpec& ps = guide.planks()[pk];
-                if (ps.rib_index != pier.rib_index)
-                    continue;
-                if (pier.rib_s < ps.s0 - 5.0 || pier.rib_s > ps.s1 + 5.0)
-                    continue;
-
-                const std::shared_ptr<JointElement> mortise =
-                    std::make_shared<JointElement>(mortise_cutter, SolidOperation::subtract);
-                mortise->name = fmt::format("lierne_mortise_{}", mortise_count++);
-                mortise->is_visible = false;
-                add(mortise, lierne_group);
-                add_interaction(mortise, _planks[pk], mortise->interaction(0));
+                    if (at_apex[1])
+                        apex_boards[0].push_back(board);
+                    if (at_apex[0])
+                        apex_boards[1].push_back(board);
+                }
             }
 
-            for (int side : {-1, 1}) {
-                const double t_key =
-                    pier.t_center
-                    + side * (pier.half_span_along_lierne + 0.5 * p.clavette_width + 1.4);
-                const Point kc = ls.start + ls.axis_dir * t_key;
-
-                const double head_hw = 0.5 * p.clavette_width + p.clavette_taper;
-                const double kt = 0.5 * p.clavette_thickness;
-                const double kh = 0.5 * p.clavette_length;
-
-                const Mesh keyhole_cutter = oriented_box_mesh(
-                    kc,
-                    ls.axis_dir,
-                    ls.width_dir,
-                    ls.up_dir,
-                    head_hw + 1.6,
-                    kt + 1.6,
-                    hh + 15.0
+            // the apex: each half's boards run past it and are cut plumb on it, the right half keeping +u, the left -u
+            if (apex < 0.0)
+                continue;
+            const Point top = line.point(apex);
+            const std::array<Plane, 2> planes = {
+                Plane(top, Vector(0.0, 1.0, 0.0), Vector(0.0, 0.0, 1.0)),
+                Plane(top, Vector(0.0, 0.0, 1.0), Vector(0.0, 1.0, 0.0)),
+            };
+            for (size_t side = 0; side < 2; side++) {
+                const std::shared_ptr<JointCutPlaneElement> cut = std::make_shared<JointCutPlaneElement>(
+                    planes[side].transformed(place(j, 0.0)), 2.0 * depth, fmt::format("apex_cut_{}_{}_{}", l, j, side)
                 );
-                const std::shared_ptr<JointElement> keyhole =
-                    std::make_shared<JointElement>(keyhole_cutter, SolidOperation::subtract);
-                keyhole->name = fmt::format("lierne_keyhole_{}", clavette_count);
-                keyhole->is_visible = false;
-                add(keyhole, clavette_group);
-                add_interaction(keyhole, lierne, keyhole->interaction(0));
-
-                const double inner_a = -side * (0.5 * p.clavette_width);
-                const double outer_top = side * (0.5 * p.clavette_width + p.clavette_taper);
-                const double outer_bot =
-                    side * std::max(2.0, 0.5 * p.clavette_width - p.clavette_taper);
-
-                std::vector<Point> w_profile = {
-                    kc + ls.axis_dir * inner_a + ls.up_dir * kh,
-                    kc + ls.axis_dir * outer_top + ls.up_dir * kh,
-                    kc + ls.axis_dir * outer_bot - ls.up_dir * kh,
-                    kc + ls.axis_dir * inner_a - ls.up_dir * kh,
-                };
-                if (side < 0)
-                    std::reverse(w_profile.begin(), w_profile.end());
-                w_profile.push_back(w_profile.front());
-
-                const Polyline w_lo = Polyline(w_profile).translated(ls.width_dir * (-kt));
-                const Polyline w_hi = Polyline(w_profile).translated(ls.width_dir * kt);
-                const std::shared_ptr<FacePlanarElement> clavette =
-                    std::make_shared<FacePlanarElement>(
-                        w_lo, w_hi, fmt::format("clavette_{}", clavette_count++)
-                    );
-                add(clavette, clavette_group);
-                _clavettes.push_back(clavette);
+                add(cut, arch_group);
+                for (const std::shared_ptr<Element>& board : apex_boards[side])
+                    add_interaction(cut, board, cut->interaction(0));
             }
         }
     }
 }
 
-void DelormeSystem::build_chevilles() {
+// ═══════════════════════════════════════════════════════════════════════════
+// Wall plates
+// ═══════════════════════════════════════════════════════════════════════════
+void Delorme::add_plates() {
 
-    const DelormeParams& p = guide.params;
-    if (guide.chevilles().empty() || p.cheville_radius <= 0.5)
+    const std::shared_ptr<TreeNode> plates_group = group_named("wall_plates");
+    const std::shared_ptr<TreeNode> connectors = group_named("connectors");
+    const double width = guide.plate_section[0];
+    const double height = guide.plate_section[1];
+
+    // a straight plate along local y from y0 to y1 under u, its top on the springing line
+    const auto plate = [&](double u, double y0, double y1, const Xform& move, const std::string& name) {
+        const Polyline section = Polyline({
+            Point(u - 0.5 * width, y0, -height), Point(u + 0.5 * width, y0, -height),
+            Point(u + 0.5 * width, y0, 0.0), Point(u - 0.5 * width, y0, 0.0),
+        }).closed();
+        const Line axis = Line::from_points(Point(u, y0, -0.5 * height), Point(u, y1, -0.5 * height));
+        const std::shared_ptr<EdgeStraightElement> member =
+            EdgeStraightElement::from_section(axis.transformed(move), section.transformed(move), name);
+        add(member, plates_group);
+        return member;
+    };
+
+    // every foot's board on the plate under it: their face contact, and two pins through it
+    size_t pins_made = 0;
+    const auto pin_foot = [&](const std::string& board_name, const std::shared_ptr<EdgeStraightElement>& under) {
+        const std::shared_ptr<Element> board = get_element_by_name<Element>(board_name);
+        const std::shared_ptr<InteractionContactFace> contact = compute_face_contact(board, under);
+        if (!contact)
+            throw std::runtime_error(fmt::format("Delorme: {} does not stand on {}", board_name, under->name));
+        add_interaction(board, under, contact);
+        const std::shared_ptr<JointBeamElement> pins =
+            JointBeamElement::headed_pins(
+            *board, *under, *contact, PinLayout::horizontal, 2, 0.45 * guide.board_thickness, 0.0, guide.pin_radius, 160.0
+        );
+        if (!pins)
+            throw std::runtime_error(fmt::format("Delorme: no pins fit between {} and {}", board_name, under->name));
+        pins->name = fmt::format("connector_foot_{}", pins_made++);
+        add(pins, connectors);
+        add_interaction(pins, board, pins->interaction(0));
+        add_interaction(pins, under, pins->interaction(1));
+    };
+
+    const size_t arches = static_cast<size_t>(guide.arches);
+    if (guide.plan == DelormeGuide::PARALLEL) {
+        const double reach = 0.5 * (arches - 1) * guide.spacing + guide.plate_overhang;
+        const Xform move = Xform::translation(guide.origin[0], guide.origin[1], guide.origin[2]);
+        for (int side : {1, -1}) {
+            double u = 0.0;
+            for (const ArchLine& line : guide.lines)
+                u += line.point(side > 0 ? 0.0 : line.length())[0];
+            u /= static_cast<double>(guide.lines.size());
+            const std::shared_ptr<EdgeStraightElement> under = plate(u, -reach, reach, move, side > 0 ? "wall_plate_right" : "wall_plate_left");
+
+            for (size_t l = 0; l < guide.lines.size(); l++) {
+                const std::vector<std::vector<std::array<double, 2>>> ranges = board_ranges(guide.lines[l]);
+                for (size_t j = 0; j < arches; j++)
+                    for (size_t p = 0; p < ranges.size(); p++) {
+                        size_t b = 0;
+                        for (size_t k = 0; k < ranges[p].size(); k++)
+                            if ((side > 0 && ranges[p][k][0] < 1e-6) || (side < 0 && ranges[p][k][1] > guide.lines[l].length() - 1e-6))
+                                b = k;
+                        pin_foot(fmt::format("board_{}_{}_{}_{}", l, j, p, b), under);
+                    }
+            }
+        }
         return;
+    }
 
-    const std::shared_ptr<TreeNode> cheville_group = group_named("chevilles");
-    size_t bore_idx = 0;
+    // a dome: a ring of straight plates, each square under one meridian's foot, meeting its neighbours at the corners
+    const double radius = guide.lines.front().point(0.0)[0];
+    const double reach = (radius + 0.5 * width) * std::tan(Tolerance::PI / arches);
+    for (size_t j = 0; j < arches; j++) {
+        const std::shared_ptr<EdgeStraightElement> under = plate(radius, -reach, reach, place(j, 0.0), fmt::format("wall_plate_{}", j));
+        const std::vector<std::vector<std::array<double, 2>>> ranges = board_ranges(guide.lines.front());
+        for (size_t p = 0; p < ranges.size(); p++)
+            pin_foot(fmt::format("board_0_{}_{}_0", j, p), under);
+    }
+}
 
-    for (size_t ci = 0; ci < guide.chevilles().size(); ci++) {
-        const DelormeChevilleSpec& cs = guide.chevilles()[ci];
-        const std::shared_ptr<JointPinElement> pin =
-            std::make_shared<JointPinElement>(cs.axis, p.cheville_radius, 0.03);
-        pin->name = fmt::format("cheville_{}", ci);
-        add(pin, cheville_group);
-        _chevilles.push_back(pin);
+// ═══════════════════════════════════════════════════════════════════════════
+// Liernes
+// ═══════════════════════════════════════════════════════════════════════════
+std::vector<Lierne> Delorme::add_liernes() {
 
-        Line bore_line = cs.axis;
-        bore_line.extend_equally(24.0);
-        for (size_t pk = 0; pk < guide.planks().size(); pk++) {
-            const DelormePlankSpec& ps = guide.planks()[pk];
-            if (ps.rib_index != cs.rib_index)
-                continue;
-            if (cs.rib_s < ps.s0 || cs.rib_s > ps.s1)
-                continue;
-            const std::shared_ptr<JointElement> bore =
-                JointElement::drill(bore_line, p.cheville_radius + 0.35);
-            bore->name = fmt::format("cheville_bore_{}", bore_idx++);
-            bore->is_visible = false;
-            add(bore, cheville_group);
-            add_interaction(bore, _planks[pk], bore->interaction(0));
+    const std::shared_ptr<TreeNode> liernes_group = group_named("liernes");
+    const size_t arches = static_cast<size_t>(guide.arches);
+    const bool dome = guide.plan == DelormeGuide::RADIAL;
+    const size_t bays = dome ? 1 : static_cast<size_t>(std::max(guide.lierne_bays, 1));
+    const double reach = 0.5 * thickness();
+    std::vector<Lierne> liernes;
+
+    for (size_t l = 0; l < guide.lines.size(); l++) {
+        const std::vector<double> rows = stations(guide.lines[l]);
+
+        for (size_t k = 0; k < rows.size(); k++) {
+            const Station local = station(l, rows[k]);
+            const size_t last_bay = dome ? arches : arches - 1;
+
+            // this row's bays: every other run of lierne_bays bays, the next row the runs between
+            for (size_t first = 0; first < last_bay; first += bays) {
+                if ((first / bays) % 2 != k % 2)
+                    continue;
+
+                Lierne lierne;
+                lierne.line = l;
+                lierne.station = rows[k];
+                for (size_t j = first; j <= first + bays && (dome || j < arches); j++)
+                    lierne.arches.push_back(dome ? j % arches : j);
+                if (lierne.arches.size() < 2)
+                    continue;
+
+                // its axis through the arches' stations, out past the keys on the outer faces
+                const Point start = local.point.transformed(place(lierne.arches.front(), 0.0));
+                const Point end = local.point.transformed(place(lierne.arches.back(), 0.0));
+                const Vector axis = (end - start).normalized();
+                const Vector normal = Vector(0.0, 1.0, 0.0).transformed(place(lierne.arches.front(), 0.0)).normalized();
+                const double out = reach / std::abs(axis.dot(normal)) + guide.key[2] + guide.lierne_overhang;
+                const Vector radial = (local.radial.transformed(place(lierne.arches.front(), 0.0)) +
+                                       local.radial.transformed(place(lierne.arches.back(), 0.0))).normalized();
+                const Vector up = (radial - axis * radial.dot(axis)).normalized();
+                const Vector across = up.cross(axis).normalized();
+
+                const Point foot = start - axis * out;
+                const Polyline section = Polyline({
+                    foot - across * (0.5 * guide.lierne_section[0]) - up * (0.5 * guide.lierne_section[1]),
+                    foot + across * (0.5 * guide.lierne_section[0]) - up * (0.5 * guide.lierne_section[1]),
+                    foot + across * (0.5 * guide.lierne_section[0]) + up * (0.5 * guide.lierne_section[1]),
+                    foot - across * (0.5 * guide.lierne_section[0]) + up * (0.5 * guide.lierne_section[1]),
+                }).closed();
+                lierne.lierne = EdgeStraightElement::from_section(
+                    Line::from_points(foot, end + axis * out), section, fmt::format("lierne_{}_{}_{}", l, k, first)
+                );
+                add(lierne.lierne, liernes_group);
+                liernes.push_back(lierne);
+            }
+        }
+    }
+    return liernes;
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Crossings
+// ═══════════════════════════════════════════════════════════════════════════
+void Delorme::add_crossings(const std::vector<Lierne>& liernes) {
+
+    const std::shared_ptr<TreeNode> connectors = group_named("connectors");
+    size_t crossings = 0;
+
+    for (const Lierne& lierne : liernes) {
+        const ArchLine& line = guide.lines[lierne.line];
+        const std::vector<std::vector<std::array<double, 2>>> ranges = board_ranges(line);
+        const Station local = station(lierne.line, lierne.station);
+        const Vector axis = lierne.lierne->chord().to_vector().normalized();
+
+        for (size_t j : lierne.arches) {
+            // the boards of every ply the lierne passes: one, or two where it passes a joint
+            std::vector<std::shared_ptr<Element>> boards;
+            for (size_t p = 0; p < ranges.size(); p++)
+                for (size_t b = 0; b < ranges[p].size(); b++)
+                    if (ranges[p][b][0] < lierne.station + 0.5 * guide.lierne_section[0] && ranges[p][b][1] > lierne.station - 0.5 * guide.lierne_section[0])
+                        boards.push_back(get_element_by_name<Element>(fmt::format("board_{}_{}_{}_{}", lierne.line, j, p, b)));
+
+            std::vector<const Element*> targets;
+            for (const std::shared_ptr<Element>& board : boards)
+                targets.push_back(board.get());
+
+            const Xform move = place(j, 0.0);
+            const Plane arch(local.point.transformed(move), local.tangent.transformed(move), local.radial.transformed(move));
+            const std::shared_ptr<JointBeamElement> crossing = JointBeamElement::keyed_lierne(
+                *lierne.lierne, targets, arch, axis, thickness(), guide.lierne_section, guide.key, 1.5, guide.pin_radius
+            );
+            if (!crossing)
+                throw std::runtime_error(fmt::format("Delorme: {} runs in the plane of arch {}", lierne.lierne->name, j));
+
+            crossing->name = fmt::format("connector_lierne_{}", crossings++);
+            add(crossing, connectors);
+            add_interaction(crossing, lierne.lierne, crossing->interaction(0));
+            for (size_t i = 0; i < boards.size(); i++)
+                add_interaction(crossing, boards[i], crossing->interaction(i + 1));
         }
     }
 }
 
-void DelormeSystem::build_assembly_hierarchy() {
+// ═══════════════════════════════════════════════════════════════════════════
+// Layout
+// ═══════════════════════════════════════════════════════════════════════════
+std::vector<std::vector<std::array<double, 2>>> Delorme::board_ranges(const ArchLine& line) const {
 
-    // Base sub-module "ribs": compression curb (when present) + staggered multi-ply planks assembled plank-by-plank
-    std::vector<AssemblyModule> rib_parts;
-    for (const std::shared_ptr<FacePlanarElement>& c : _curbs)
-        rib_parts.push_back(AssemblyModule::part(c, {{0.0, 0.0, -1.0}, {0.0, 0.0, 1.0}}));
+    const std::vector<double> pieces = line.pieces();
+    std::vector<std::vector<std::array<double, 2>>> ranges(static_cast<size_t>(guide.plies));
 
-    for (size_t pk = 0; pk < _planks.size(); pk++) {
-        const DelormePlankSpec& ps = guide.planks()[pk];
-        const DelormeRibCurve& rib = guide.ribs()[ps.rib_index];
-        Point p0, pm;
-        Vector t0, r0, tm, rm;
-        rib.evaluate(ps.s0, p0, t0, r0);
-        rib.evaluate(0.5 * (ps.s0 + ps.s1), pm, tm, rm);
-        const Vector lat_in = ps.ply_index == 0 ? rib.normal : (rib.normal * -1.0);
-        rib_parts.push_back(AssemblyModule::part(
-            _planks[pk], {t0 * -1.0, lat_in, lat_in * -1.0, rm * -1.0, Vector(0.0, 0.0, -1.0)}
-        ));
-    }
+    for (size_t i = 0; i + 1 < pieces.size(); i++) {
+        // the second half of a pointed arch is laid from its own springing, back up to the apex
+        const bool backward = pieces.size() > 2 && i + 2 == pieces.size();
+        const double length = pieces[i + 1] - pieces[i];
 
-    // Whole assembly: standing "ribs" sub-module first, then each cheville, each lierne, and each clavette along its own axis
-    std::vector<AssemblyModule> whole;
-    if (!rib_parts.empty())
-        whole.push_back(AssemblyModule::module("ribs", rib_parts));
+        for (size_t p = 0; p < ranges.size(); p++) {
+            // a ply starts with a part board, the next ply's longer by a share, then whole boards; a short last one joins the one before
+            std::vector<double> joints = {0.0};
+            double at = guide.board_length * static_cast<double>(p + 1) / guide.plies;
+            while (at < length) {
+                joints.push_back(at);
+                at += guide.board_length;
+            }
+            if (length - joints.back() < 0.35 * guide.board_length && joints.size() > 1)
+                joints.back() = length;
+            else
+                joints.push_back(length);
 
-    for (const std::shared_ptr<JointPinElement>& pin : _chevilles) {
-        const Vector d = pin->axis().to_vector().normalized();
-        whole.push_back(AssemblyModule::part(pin, {d, d * -1.0}));
-    }
-
-    for (size_t li = 0; li < _liernes.size(); li++) {
-        const Vector d = guide.liernes()[li].axis_dir;
-        whole.push_back(AssemblyModule::part(_liernes[li], {d, d * -1.0}));
-    }
-
-    size_t k_idx = 0;
-    for (size_t li = 0; li < guide.liernes().size(); li++) {
-        const Vector down = guide.liernes()[li].up_dir * -1.0;
-        const size_t n_keys = guide.liernes()[li].piercings.size() * 2;
-        for (size_t j = 0; j < n_keys && k_idx < _clavettes.size(); j++, k_idx++)
-            whole.push_back(AssemblyModule::part(_clavettes[k_idx], {down, down * -1.0}));
-    }
-
-    AssemblyModule root = AssemblyModule::module(name, whole);
-    root.play = 0.25;
-    assemblies = {root};
-}
-
-void DelormeSystem::append_to(
-    WoodSession& target, const Vector& delta, const std::string& group_name
-) const {
-    const std::shared_ptr<TreeNode> grp = target.group_named(group_name);
-    const Xform xf = Xform::translation(delta[0], delta[1], delta[2]);
-    std::map<std::string, std::string> copies;
-    std::map<std::string, std::shared_ptr<Element>> elem_copies;
-
-    for (const std::shared_ptr<Element>& elem : elements()) {
-        std::shared_ptr<Element> cloned = elem->clone();
-        if (!delta.is_zero())
-            cloned->place(xf);
-        copies[elem->guid()] = cloned->guid();
-        elem_copies[elem->guid()] = cloned;
-        target.add(cloned, grp);
-    }
-
-    for (const std::shared_ptr<JointElement>& joint : get_elements<JointElement>()) {
-        const std::shared_ptr<JointElement> cloned_joint =
-            std::dynamic_pointer_cast<JointElement>(elem_copies[joint->guid()]);
-        if (!cloned_joint)
-            continue;
-        const std::vector<std::string> orig_targets = joint->targets;
-        cloned_joint->targets.clear();
-        for (size_t ti = 0; ti < orig_targets.size(); ti++) {
-            const auto it = elem_copies.find(orig_targets[ti]);
-            if (it != elem_copies.end())
-                target.add_interaction(cloned_joint, it->second, cloned_joint->interaction(ti));
+            for (size_t b = 0; b + 1 < joints.size(); b++)
+                ranges[p].push_back(backward ? std::array<double, 2>{pieces[i + 1] - joints[b + 1], pieces[i + 1] - joints[b]}
+                                             : std::array<double, 2>{pieces[i] + joints[b], pieces[i] + joints[b + 1]});
         }
     }
 
-    for (const AssemblyModule& whole : assemblies) {
-        AssemblyModule mapped = whole.of_copies(copies);
-        mapped.name = group_name;
-        target.assemblies.push_back(mapped);
-    }
+    for (std::vector<std::array<double, 2>>& ply : ranges)
+        std::sort(ply.begin(), ply.end());
+    return ranges;
 }
 
-} // namespace wood_delorme
+std::vector<double> Delorme::stations(const ArchLine& line) const {
+
+    const std::vector<double> pieces = line.pieces();
+    const double step = guide.board_length / guide.plies;
+    std::vector<double> rows;
+
+    for (size_t i = 0; i + 1 < pieces.size(); i++) {
+        const bool backward = pieces.size() > 2 && i + 2 == pieces.size();
+        const double length = pieces[i + 1] - pieces[i];
+        for (double at = step; at < length - 0.5 * step; at += step)
+            rows.push_back(backward ? pieces[i + 1] - at : pieces[i] + at);
+    }
+    std::sort(rows.begin(), rows.end());
+    return rows;
+}
+
+Xform Delorme::place(size_t arch, double offset) const {
+
+    const Xform origin = Xform::translation(guide.origin[0], guide.origin[1], guide.origin[2]);
+    if (guide.plan == DelormeGuide::RADIAL) {
+        const double turn = 360.0 * static_cast<double>(arch) / guide.arches;
+        return origin * Xform::rotation_z(turn, true) * Xform::translation(0.0, offset, 0.0);
+    }
+    const double along = (static_cast<double>(arch) - 0.5 * (guide.arches - 1)) * guide.spacing;
+    return origin * Xform::translation(0.0, along + offset, 0.0);
+}
+
+Station Delorme::station(size_t l, double s) const {
+
+    const ArchLine& line = guide.lines[l];
+    if (guide.curved)
+        return {line.point(s), line.tangent(s), line.radial(s)};
+
+    // straight boards: the average of every ply's chord at s, its direction the tangent
+    const std::vector<std::vector<std::array<double, 2>>> ranges = board_ranges(line);
+    Vector point(0.0, 0.0, 0.0);
+    Vector tangent(0.0, 0.0, 0.0);
+    for (const std::vector<std::array<double, 2>>& ply : ranges)
+        for (const std::array<double, 2>& range : ply)
+            if (range[0] <= s + 1e-6 && s <= range[1] + 1e-6) {
+                const Point start = line.point(range[0]);
+                const Point end = line.point(range[1]);
+                const double t = (s - range[0]) / (range[1] - range[0]);
+                point += Vector(start[0], start[1], start[2]) * (1.0 - t) + Vector(end[0], end[1], end[2]) * t;
+                tangent += (end - start).normalized();
+                break;
+            }
+    point *= 1.0 / static_cast<double>(ranges.size());
+    tangent = tangent.normalized();
+    return {Point(point[0], point[1], point[2]), tangent, Vector(tangent[2], 0.0, -tangent[0])};
+}
+
+double Delorme::thickness() const {
+    return guide.plies * guide.board_thickness + (guide.plies - 1) * guide.ply_gap;
+}
+
+}
