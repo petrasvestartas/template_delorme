@@ -1,6 +1,4 @@
 #pragma once
-
-#include "pch.h"
 #include "wood_session.h"
 
 using namespace laika_cpp;
@@ -8,166 +6,110 @@ using namespace wood_session;
 
 namespace wood_delorme {
 
-/// Structural typology of a Philibert de l'Orme (1561) small-timber plank vault or dome.
-enum class DelormeKind {
-    SemicircularBarrel,
-    PointedImperiale,
-    HemisphericalDome,
-    CrossedGroin,
-    CustomRibs,
+// ═══════════════════════════════════════════════════════════════════════════
+// ArchArc
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// One circular arc of an arch's middle line in its plane, u across and z up, from angle start to end anticlockwise.
+struct ArchArc {
+    double centre_u = 0.0; // The arc's centre across.
+    double centre_z = 0.0; // The arc's centre up.
+    double radius = 0.0; // The arc's radius in mm.
+    double start = 0.0; // The angle the arc starts at, radians from +u.
+    double end = 0.0; // The angle the arc ends at, greater than start.
+
+    /// The arc's length in mm.
+    double length() const;
 };
 
-/// Geometric and carpentry parameters for Philibert de l'Orme's 1561 side-by-side overlapped flat-plank system.
-struct DelormeParams {
-    DelormeKind kind = DelormeKind::SemicircularBarrel;
-    double span = 4800.0; // Clear span (or dome diameter) in mm.
-    double rise = 2400.0; // Vault crown height above springing z = 0 in mm.
-    double length = 3200.0; // Longitudinal vault bay depth in mm (barrel & pointed vaults).
-    int n_ribs = 4; // Number of parallel arch ribs (or meridian ribs in a dome).
-    int n_plies = 2; // Number of side-by-side overlapped flat-board plies per rib (2 or 3).
-    double plank_length = 1200.0; // Target chord length of each short board (~4 French pieds).
-    double rib_depth = 220.0; // Radial depth of each curved plank (~8-9 pouces).
-    double plank_thickness = 34.0; // Thickness of each flat plank stood on edge (~1.25 pouces).
-    double ply_gap = 0.8; // Assembly clearance between side-by-side plies in mm.
-    double seam_gap = 0.6; // Radial butt clearance between consecutive planks in a ply in mm.
-    double stub_tenon_length = 26.0; // Central edgewise stub tenon length (tenon et entaille) in mm; 0 disables.
-    double stub_tenon_ratio = 0.34; // Fraction of rib_depth occupied by the central stub tenon.
-    double lierne_spacing = 950.0; // Target arc spacing between transverse binding liernes in mm.
-    double lierne_width = 34.0; // Width of each transverse lierne along the rib tangent in mm.
-    double lierne_height = 68.0; // Radial height of each transverse lierne piercing the rib mid-depth in mm.
-    double lierne_overhang = 135.0; // Projection of each lierne beyond the outer rib cheeks in mm.
-    double mortise_clearance = 1.4; // Clearance around lierne through-mortises in the planks in mm.
-    double clavette_width = 16.0; // Mean width of each tapered wooden wedge along the lierne axis in mm.
-    double clavette_thickness = 16.0; // Thickness of each clavette across the lierne width in mm.
-    double clavette_length = 148.0; // Length of each tapered clavette driven perpendicular to the lierne in mm.
-    double clavette_taper = 3.0; // Half-width taper difference between clavette head and tip in mm.
-    double cheville_radius = 8.0; // Radius of wooden alignment pegs through overlapped plies in mm; 0 disables.
-    double oculus_radius = 580.0; // Compression oculus inner radius for hemispherical domes in mm.
-    int facets_per_plank = 4; // Number of arc facets along the curved extrados/intrados of each plank.
-    bool flat_springing = true; // Slices springing planks horizontally flush on z = 0 when true.
+// ═══════════════════════════════════════════════════════════════════════════
+// ArchLine
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// An arch's middle line: its arcs from the right springing over the crown to the left one, in one piece or two pointed halves.
+struct ArchLine {
+    std::vector<ArchArc> arcs; // The arcs in order, each starting where the one before ends.
+    std::vector<size_t> breaks; // Arcs a new board must start at: the pointed apex, where no board may cross.
+
+    /// The point at arc length s from the right springing, in the arch's plane (u, 0, z).
+    Point point(double s) const;
+
+    /// The unit tangent at arc length s towards the left springing.
+    Vector tangent(double s) const;
+
+    /// The unit radial at arc length s, out of the arch.
+    Vector radial(double s) const;
+
+    /// The middle line's length in mm.
+    double length() const;
+
+    /// The arc lengths where boards must break: 0, every break, the length.
+    std::vector<double> pieces() const;
+
+    /// The middle line from s0 to s1 as rational quadratic arcs, exact, run on before s0 and past s1 along its own arcs by run,
+    /// or the concentric line offset out of the arch by offset over the same angles.
+    NurbsCurve curve(double s0, double s1, const std::array<double, 2>& run = {0.0, 0.0}, double offset = 0.0) const;
+
+    /// A semicircle (plein cintre) of span.
+    static ArchLine semicircle(double span);
+
+    /// A pointed arch (tiers-point) of span, two arcs of radius from centres on the springing line, meeting at the apex.
+    static ArchLine pointed(double span, double radius);
+
+    /// A three-centred basket-handle (anse de panier) of span and rise, the side arcs turning angle degrees.
+    static ArchLine basket_handle(double span, double rise, double angle = 60.0);
+
+    /// A quarter circle of radius from the springing at u = radius up to u = top across, a dome's meridian.
+    static ArchLine meridian(double radius, double top);
 };
 
-/// One planar arch or meridian rib centreline curve in a vertical plane (origin, u_axis, Z).
-struct DelormeRibCurve {
-    std::string name;
-    Point origin;
-    Vector u_axis; // Unit horizontal direction in the rib plane.
-    Vector normal; // Unit normal to the flat plank cheeks (u_axis x Z).
-    std::vector<Point> pts; // Sampled mid-depth rib curve points.
-    std::vector<Vector> tangents; // Unit forward tangents along the rib curve.
-    std::vector<Vector> radials; // Unit outward radials in the rib plane (normal x tangent).
-    std::vector<double> arc_s; // Cumulative arc length at each sample point.
-    double kink_s = -1.0; // Arc length of a pointed ridge kink when >= 0 (splits half-arches cleanly).
+// ═══════════════════════════════════════════════════════════════════════════
+// DelormeGuide
+// ═══════════════════════════════════════════════════════════════════════════
 
-    double total_length() const;
-    void evaluate(double s, Point& out_pt, Vector& out_tan, Vector& out_rad) const;
+/// The inputs of a Delorme roof (Nouvelles inventions pour bien bastir, 1561) in mm, by default his ordinary roof: arches 2 pieds
+/// apart of two plies of boards 4 pieds x 8 pouces x 1 pouce, joints half a board apart, liernes 4 x 1 pouce through a mortise
+/// every 2 pieds along the arch, a key 2 1/2 x 1 pouce on each face of every arch, all on a wall plate along each springing.
+struct DelormeGuide {
+    static constexpr int PARALLEL = 0; // Arches side by side along y: a barrel roof.
+    static constexpr int RADIAL = 1; // Meridian arches around z up to an open crown: a dome.
+
+    std::vector<ArchLine> lines = {ArchLine::semicircle(6000.0)}; // The middle line of every arch, a composite roof has two.
+    Point origin = Point(0.0, 0.0, 0.0); // Where the roof stands: the middle of its plan on the springing line.
+    int plan = PARALLEL; // How the arches stand.
+    int arches = 9; // The arches, or the meridians of a dome (even, for the liernes' checkerboard).
+    double spacing = 650.0; // Between two arches' middle planes, 2 pieds; a dome's at its springing.
+    bool curved = true; // Boards sawn to the arch's curve; false for straight boards, one chord each.
+    int plies = 2; // Boards side by side in every arch, their joints staggered.
+    double board_length = 1299.0; // A board along the arch, 4 pieds.
+    double board_depth = 217.0; // A board across the arch, 8 pouces.
+    double board_thickness = 27.0; // A board through the arch, 1 pouce.
+    double ply_gap = 0.0; // Between two plies; a lierne passes every board_length / plies along the arch, at every joint.
+    int lierne_bays = 1; // The bays a lierne crosses; next row along the arch takes the bays between.
+    std::array<double, 2> lierne_section = {108.0, 27.0}; // A lierne along the arch and through its depth, 4 x 1 pouce.
+    double lierne_overhang = 40.0; // Beyond the last key at each end of a lierne.
+    std::array<double, 3> key = {217.0, 68.0, 27.0}; // A key along the arch's depth, along the arch and along the lierne.
+    double pin_radius = 7.0; // The pegs through the plies beside every lierne, a fingertip.
+    std::array<double, 2> plate_section = {325.0, 244.0}; // The wall plate across and up, 1 pied x 9 pouces.
+    double plate_overhang = 300.0; // The wall plate beyond the last arches.
+
+    /// Delorme's ordinary roof: a semicircle of 6 m on nine arches of two plies of curved boards.
+    static DelormeGuide semicircular();
+
+    /// A pointed roof of 6 m, his tiers-point with arcs of three quarters of the span, three plies.
+    static DelormeGuide pointed();
+
+    /// A basket-handle ceiling of 6 m rising 2 m, after the hall at Limours.
+    static DelormeGuide basket_handle();
+
+    /// The composite section: a semicircle inside a pointed roof on the same wall plate, the attic floor between.
+    static DelormeGuide composite();
+
+    /// Straight boards: a pointed roof of three plies whose boards are straight chords, the liernes crossing one bay each.
+    static DelormeGuide straight_boards();
+
+    /// A dome of 8 m on sixteen meridians up to an open crown of 1.2 m.
+    static DelormeGuide dome();
 };
 
-/// Specification of one flat curved-edge plank in a multi-ply Delorme rib.
-struct DelormePlankSpec {
-    size_t rib_index = 0;
-    size_t ply_index = 0;
-    size_t plank_index = 0;
-    double s0 = 0.0;
-    double s1 = 0.0;
-    double lateral_offset = 0.0; // Signed offset of this ply's mid-plane along rib.normal.
-    bool has_start_notch = false; // Central open mortise (entaille) at s0.
-    bool has_end_tenon = false; // Central projecting stub tenon at s1.
-    bool trim_start_horizontal = false; // Springing horizontal cut on z = 0 at start.
-    bool trim_end_horizontal = false; // Springing horizontal cut on z = 0 at end.
-};
-
-/// One rib crossing along a straight transverse or chordal lierne.
-struct DelormeLiernePiercing {
-    size_t rib_index = 0;
-    double rib_s = 0.0;
-    double t_center = 0.0; // Distance from lierne.start along axis_dir to rib mid-plane.
-    double half_span_along_lierne = 0.0; // Projected half-thickness of the multi-ply rib along axis_dir.
-};
-
-/// Specification of one straight binding lierne and the ribs it threads through.
-struct DelormeLierneSpec {
-    std::string name;
-    Point start;
-    Point end;
-    Vector axis_dir; // Unit direction from start to end.
-    Vector up_dir; // Unit outward radial direction (height of lierne).
-    Vector width_dir; // Unit direction perpendicular to up_dir and axis_dir.
-    std::vector<DelormeLiernePiercing> piercings;
-};
-
-/// Specification of one wooden alignment peg (cheville) bored across overlapped plies.
-struct DelormeChevilleSpec {
-    size_t rib_index = 0;
-    double rib_s = 0.0;
-    Line axis;
-};
-
-/// Geometric layout guide computing rib curves, quinconce staggered planks, liernes, clavettes and chevilles.
-class DelormeGuide {
-public:
-    DelormeParams params;
-
-    explicit DelormeGuide(const DelormeParams& params = DelormeParams());
-    DelormeGuide(const DelormeParams& params, const std::vector<DelormeRibCurve>& custom_ribs);
-
-    static DelormeGuide barrel(
-        double span = 4800.0,
-        double rise = 2400.0,
-        double length = 3200.0,
-        int n_ribs = 4,
-        int n_plies = 2,
-        double plank_length = 1200.0,
-        double rib_depth = 220.0,
-        double plank_thickness = 34.0
-    );
-
-    static DelormeGuide pointed_imperiale(
-        double span = 4600.0,
-        double rise = 3000.0,
-        double length = 3200.0,
-        int n_ribs = 4,
-        int n_plies = 2,
-        double plank_length = 1150.0,
-        double rib_depth = 220.0,
-        double plank_thickness = 34.0
-    );
-
-    static DelormeGuide dome(
-        double diameter = 6400.0,
-        double oculus_diameter = 1240.0,
-        int n_ribs = 12,
-        int n_plies = 2,
-        double plank_length = 1100.0,
-        double rib_depth = 210.0,
-        double plank_thickness = 32.0
-    );
-
-    static DelormeGuide crossed_vault(
-        double span = 4800.0,
-        double rise = 2100.0,
-        int ribs_per_axis = 2,
-        int n_plies = 2,
-        double plank_length = 1150.0,
-        double rib_depth = 210.0,
-        double plank_thickness = 32.0
-    );
-
-    double total_rib_thickness() const;
-
-    const std::vector<DelormeRibCurve>& ribs() const { return _ribs; }
-    const std::vector<DelormePlankSpec>& planks() const { return _planks; }
-    const std::vector<DelormeLierneSpec>& liernes() const { return _liernes; }
-    const std::vector<DelormeChevilleSpec>& chevilles() const { return _chevilles; }
-
-private:
-    std::vector<DelormeRibCurve> _ribs;
-    std::vector<DelormePlankSpec> _planks;
-    std::vector<DelormeLierneSpec> _liernes;
-    std::vector<DelormeChevilleSpec> _chevilles;
-
-    void build_default_ribs();
-    void build_planks_and_fasteners();
-};
-
-} // namespace wood_delorme
+}

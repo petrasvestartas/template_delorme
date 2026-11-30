@@ -66,10 +66,7 @@ endif()
 # Examples
 # ═══════════════════════════════════════════════════════════════════════════
 set(TEMPLATE_DELORME_EXAMPLES
-    templates_delorme_1_arch_detail
-    templates_delorme_2_barrel_vault
-    templates_delorme_3_dome
-    templates_delorme_4_crossed_vault
+    templates_delorme_1_roofs
 )
 foreach(example IN LISTS TEMPLATE_DELORME_EXAMPLES)
     ADD_EXE(${example} examples/${example}.cpp)
@@ -80,7 +77,7 @@ endforeach()
 # Tests
 # ═══════════════════════════════════════════════════════════════════════════
 # Each throws with what it measured when a check fails; ctest runs them, from this repository's root.
-foreach(test IN ITEMS delorme_elements)
+foreach(test IN ITEMS delorme_roofs)
     ADD_EXE(${test} tests/${test}.cpp)
     target_link_libraries(${test} PRIVATE template_delorme)
     add_test(NAME ${test} COMMAND $<TARGET_FILE:${test}> WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
