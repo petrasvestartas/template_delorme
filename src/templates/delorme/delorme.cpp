@@ -35,6 +35,8 @@ void Delorme::add_arches() {
         const std::vector<std::vector<std::array<double, 2>>> ranges = board_ranges(line);
         const std::vector<double> pieces = line.pieces();
         const double apex = pieces.size() > 2 ? pieces[1] : -1.0;
+        // a curved board at the apex ends on the plumb plane through it, sawn so, not cut after
+        const std::optional<double> plumb = apex >= 0.0 ? std::optional<double>(line.point(apex)[0]) : std::nullopt;
         const std::shared_ptr<TreeNode> line_group = group_named(fmt::format("line_{}", l));
 
         for (size_t j = 0; j < static_cast<size_t>(guide.arches); j++) {
@@ -59,10 +61,10 @@ void Delorme::add_arches() {
                         const Xform front = move * Xform::translation(0.0, -half, 0.0);
                         const Xform back = move * Xform::translation(0.0, half, 0.0);
                         board = std::make_shared<FaceCurvedElement>(
-                            line.curve(s0, s1, run, 0.5 * depth).transformed(front),
-                            line.curve(s0, s1, run, 0.5 * depth).transformed(back),
-                            line.curve(s0, s1, run, -0.5 * depth).transformed(front),
-                            line.curve(s0, s1, run, -0.5 * depth).transformed(back),
+                            line.curve(s0, s1, run, 0.5 * depth, plumb).transformed(front),
+                            line.curve(s0, s1, run, 0.5 * depth, plumb).transformed(back),
+                            line.curve(s0, s1, run, -0.5 * depth, plumb).transformed(front),
+                            line.curve(s0, s1, run, -0.5 * depth, plumb).transformed(back),
                             name
                         );
                     } else {
@@ -82,15 +84,16 @@ void Delorme::add_arches() {
                     }
                     add(board, arch_group);
 
-                    if (at_apex[1])
+                    if (at_apex[1] && !guide.curved)
                         apex_boards[0].push_back(board);
-                    if (at_apex[0])
+                    if (at_apex[0] && !guide.curved)
                         apex_boards[1].push_back(board);
                 }
             }
 
-            // the apex: each half's boards run past it and are cut plumb on it, the right half keeping +u, the left -u
-            if (apex < 0.0)
+            // the apex: each half's straight boards run past it and are cut plumb on it, the right half keeping +u, the left -u;
+            // curved boards already end on it
+            if (apex < 0.0 || guide.curved)
                 continue;
             const Point top = line.point(apex);
             const std::array<Plane, 2> planes = {

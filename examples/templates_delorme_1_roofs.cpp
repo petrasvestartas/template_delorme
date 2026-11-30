@@ -19,6 +19,7 @@ int main() {
     WoodSession scene("templates_delorme_1_roofs");
     for (size_t i = 0; i < roofs.size(); i++) {
         wood_delorme::DelormeGuide guide = roofs[i].second;
+        guide.arches = guide.plan == wood_delorme::DelormeGuide::RADIAL ? 8 : 4;
         guide.origin = Point(10000.0 * static_cast<double>(i % 3), -10000.0 * static_cast<double>(i / 3), 0.0);
         const wood_delorme::Delorme roof(guide, roofs[i].first);
         scene.graft(roof, scene.add_group(roofs[i].first));
@@ -30,7 +31,7 @@ int main() {
 
 /*
 |||||||| DESCRIPTION ||||||||
-Philibert de l'Orme's roofs of short boards (Nouvelles inventions pour bien bastir et a petits fraiz, 1561), each a Delorme session from one guide, side by side: his ordinary semicircular roof of 6 m on nine arches 2 pieds apart, two plies of boards 4 pieds x 8 pouces x 1 pouce sawn to the curve with their joints half a board apart; a pointed (tiers-point) roof of three plies; a basket-handle ceiling after the hall at Limours; the composite section, a semicircle inside a pointed roof on one wall plate; a pointed roof of straight boards, each a single chord; and a dome of sixteen meridians up to an open crown. Every arch stands on a straight wall plate with each foot pinned on it; straight liernes 4 x 1 pouce run in a checkerboard, each through a mortise in every board it crosses and keyed on both faces of every arch, two pegs through the plies beside it.
+Philibert de l'Orme's roofs of short boards (Nouvelles inventions pour bien bastir et a petits fraiz, 1561), each a Delorme session from one guide, side by side: each a short bay of four arches, a dome of eight meridians, so every piece reads: his ordinary semicircular roof of 6 m on arches 2 pieds apart, two plies of boards 4 pieds x 8 pouces x 1 pouce sawn to the curve with their joints half a board apart; a pointed (tiers-point) roof of three plies; a basket-handle ceiling after the hall at Limours; the composite section, a semicircle inside a pointed roof on one wall plate; a pointed roof of straight boards, each a single chord; and a dome of meridians up to an open crown. Every arch stands on a straight wall plate with each foot pinned on it; straight liernes 4 x 1 pouce run in a checkerboard, each through a mortise in every board it crosses and keyed on both faces of every arch, two pegs through the plies beside it.
 
 |||||||| DIRECTORY ||||||||
 cd wood_research/wood

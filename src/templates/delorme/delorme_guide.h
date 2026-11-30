@@ -47,8 +47,11 @@ struct ArchLine {
     std::vector<double> pieces() const;
 
     /// The middle line from s0 to s1 as rational quadratic arcs, exact, run on before s0 and past s1 along its own arcs by run,
-    /// or the concentric line offset out of the arch by offset over the same angles.
-    NurbsCurve curve(double s0, double s1, const std::array<double, 2>& run = {0.0, 0.0}, double offset = 0.0) const;
+    /// or the concentric line offset out of the arch by offset over the same angles; with plumb, an end that runs on stops
+    /// instead where its own arc meets the plumb plane at u = plumb, so a board ends on it exactly, with no cut after.
+    NurbsCurve curve(
+        double s0, double s1, const std::array<double, 2>& run = {0.0, 0.0}, double offset = 0.0, std::optional<double> plumb = std::nullopt
+    ) const;
 
     /// A semicircle (plein cintre) of span.
     static ArchLine semicircle(double span);
