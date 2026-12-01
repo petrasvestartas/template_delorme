@@ -222,13 +222,11 @@ DelormeGuide DelormeGuide::composite() {
     return guide;
 }
 
-DelormeGuide DelormeGuide::straight_boards() {
+DelormeGuide DelormeGuide::barrel_vault() {
 
     DelormeGuide guide;
-    guide.lines = {ArchLine::pointed(6000.0, 4500.0)};
-    guide.curved = false;
     guide.plies = 3;
-    guide.board_length = 975.0;
+    guide.arches = 10;
     return guide;
 }
 

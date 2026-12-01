@@ -82,7 +82,7 @@ struct DelormeGuide {
     int plan = PARALLEL; // How the arches stand.
     int arches = 9; // The arches, or the meridians of a dome (even, for the liernes' checkerboard).
     double spacing = 650.0; // Between two arches' middle planes, 2 pieds; a dome's at its springing.
-    bool curved = true; // Boards sawn to the arch's curve; false for straight boards, one chord each.
+    bool curved = true; // Boards sawn to the arch's curve; false: every board flat-edged, a straight chord, on any profile.
     int plies = 2; // Boards side by side in every arch, their joints staggered.
     double board_length = 1299.0; // A board along the arch, 4 pieds.
     double board_depth = 217.0; // A board across the arch, 8 pouces.
@@ -108,8 +108,8 @@ struct DelormeGuide {
     /// The composite section: a semicircle inside a pointed roof on the same wall plate, the attic floor between.
     static DelormeGuide composite();
 
-    /// Straight boards: a pointed roof of three plies whose boards are straight chords, the liernes crossing one bay each.
-    static DelormeGuide straight_boards();
+    /// A barrel vault: the semicircle of 6 m as a long barrel of three plies, its arches close, the liernes crossing one bay each.
+    static DelormeGuide barrel_vault();
 
     /// A dome of 8 m on sixteen meridians up to an open crown of 1.2 m.
     static DelormeGuide dome();
