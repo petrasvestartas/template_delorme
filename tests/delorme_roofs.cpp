@@ -58,6 +58,29 @@ int main() {
         if (!std::dynamic_pointer_cast<JointElement>(element))
             check(element->model_geometry_brep().m_faces.size() >= 4, fmt::format("semicircular: {} has no solid", element->name));
 
-    std::cout << fmt::format("delorme roofs: {} liernes, {} keyed crossings, every solid exact\n", liernes.size(), crossings.size());
+    // every profile with curved off: every board a flat-edged chord, every member still an exact solid
+    const std::vector<std::pair<std::string, wood_delorme::DelormeGuide>> profiles = {
+        {"semicircular", wood_delorme::DelormeGuide::semicircular()},
+        {"pointed", wood_delorme::DelormeGuide::pointed()},
+        {"basket_handle", wood_delorme::DelormeGuide::basket_handle()},
+        {"composite", wood_delorme::DelormeGuide::composite()},
+        {"barrel_vault", wood_delorme::DelormeGuide::barrel_vault()},
+        {"dome", wood_delorme::DelormeGuide::dome()},
+    };
+    size_t flat_members = 0;
+    for (const std::pair<std::string, wood_delorme::DelormeGuide>& profile : profiles) {
+        wood_delorme::DelormeGuide flat_guide = profile.second;
+        flat_guide.curved = false;
+        flat_guide.arches = flat_guide.plan == wood_delorme::DelormeGuide::RADIAL ? 4 : 2;
+        const wood_delorme::Delorme flat(flat_guide, profile.first + "_flat");
+        for (const std::shared_ptr<Element>& element : flat.elements()) {
+            if (std::dynamic_pointer_cast<JointElement>(element))
+                continue;
+            check(element->model_geometry_brep().m_faces.size() >= 4, fmt::format("{}_flat: {} has no solid", profile.first, element->name));
+            flat_members++;
+        }
+    }
+
+    std::cout << fmt::format("delorme roofs: {} liernes, {} keyed crossings, every solid exact; {} members of the flat roofs exact\n", liernes.size(), crossings.size(), flat_members);
     return 0;
 }
